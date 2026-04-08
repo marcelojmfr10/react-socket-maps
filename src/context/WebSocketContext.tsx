@@ -71,6 +71,7 @@ interface WebSocketContextState {
 export const WebSocketContext = createContext({} as WebSocketContextState);
 
 const messageListenersRef = new Set<SocketMessageListener>();
+let connecting = false;
 
 interface Props {
   children: ReactNode;
@@ -81,17 +82,24 @@ export const WebSocketProvider = ({ children, url }: Props) => {
   const [status, setStatus] = useState<ConnectionStatus>("offline");
   const [socketId, setSocketId] = useState<string | null>(null);
   const socket = useRef<WebSocket | null>(null);
+  const shouldReconnectRef = useRef(true);
 
   const disconnect = () => {
     socket.current?.close();
     socket.current = null;
+    shouldReconnectRef.current = false;
     setStatus("offline");
   };
 
   const connect = useCallback(() => {
+    if (connecting) return;
+    connecting = true;
+    setStatus("connecting");
     const ws = new WebSocket(url);
+    shouldReconnectRef.current = true;
 
     ws.addEventListener("open", () => {
+      connecting = false;
       socket.current = ws;
       setStatus("connected");
     });
@@ -106,15 +114,23 @@ export const WebSocketProvider = ({ children, url }: Props) => {
     });
 
     ws.addEventListener("message", (event) => {
-      const message = JSON.parse(event.data);
-      console.log({ message });
+      try {
+        const message = JSON.parse(event.data);
+        if (message.type === "WELCOME") {
+          setSocketId(message.payload.clientId);
+        }
+
+        messageListenersRef.forEach((listener) => listener(message));
+      } catch (error) {
+        console.log(`Invalid socket message`, error);
+      }
     });
 
     return ws;
   }, [url]);
 
   const connectToServer = (name: string, color: string, latLng: LatLng) => {
-    console.log({ name, color, latLng });
+    if (status === "connecting" || status === "connected") return;
     Cookies.set("name", name);
     Cookies.set("color", color);
     Cookies.set("coords", JSON.stringify(latLng));
@@ -140,6 +156,8 @@ export const WebSocketProvider = ({ children, url }: Props) => {
 
   // Función básica de re-conexión
   useEffect(() => {
+    if (!shouldReconnectRef.current) return;
+
     let interval: ReturnType<typeof setInterval>;
     if (status === "disconnected") {
       interval = setInterval(() => {
